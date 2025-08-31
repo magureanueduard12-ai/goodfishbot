@@ -1,6 +1,5 @@
 import discord
 from discord.ext import commands
-import os
 
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
@@ -20,52 +19,88 @@ FISH_PRICES = {
     "Spada": 7500
 }
 
+# Store user baskets: { user_id: {fish: amount, ...} }
+user_baskets = {}
 
-# === Modal for entering all fish at once ===
-class FishModalAll(discord.ui.Modal, title="Fish Earnings Calculator"):
-    def __init__(self):
+# === Modal to ask amount for a fish ===
+class FishAmountModal(discord.ui.Modal, title="Add Fish to Basket"):
+    def __init__(self, fish):
         super().__init__()
-        self.add_item(discord.ui.TextInput(
-            label="Enter fish and amounts",
-            placeholder="Example: Barracuda:2, Calcan:1, Dorada:3",
+        self.fish = fish
+        self.amount = discord.ui.TextInput(
+            label=f"How many {fish} did you catch?",
+            placeholder="Enter a number",
             required=True
-        ))
+        )
+        self.add_item(self.amount)
 
     async def on_submit(self, interaction: discord.Interaction):
-        text = self.children[0].value
-        basket = {}
-        for part in text.split(","):
-            try:
-                fish_name, amount = part.strip().split(":")
-                fish_name = fish_name.strip()
-                amount = int(amount.strip())
-                if fish_name in FISH_PRICES and amount > 0:
-                    basket[fish_name] = amount
-            except:
-                continue
+        try:
+            amount = int(self.amount.value)
+            basket = user_baskets.get(interaction.user.id, {})
+            basket[self.fish] = basket.get(self.fish, 0) + amount
+            user_baskets[interaction.user.id] = basket
 
-        if not basket:
-            return await interaction.response.send_message(
-                "🛒 You didn't enter any valid fish.", ephemeral=True
+            await interaction.response.send_message(
+                f"✅ Added **{amount} {self.fish}** to your basket.\n"
+                f"Current basket: {basket}",
+                ephemeral=True
             )
+        except ValueError:
+            await interaction.response.send_message("❌ Please enter a valid number.", ephemeral=True)
+
+# === Buttons (Fish + Calculate) ===
+class FishButtons(discord.ui.View):
+    def __init__(self, user_id):
+        super().__init__(timeout=None)
+        self.user_id = user_id
+        for fish in FISH_PRICES.keys():
+            self.add_item(FishButton(fish, user_id))
+        self.add_item(CalculateButton(user_id))
+
+class FishButton(discord.ui.Button):
+    def __init__(self, fish, user_id):
+        super().__init__(label=fish, style=discord.ButtonStyle.primary)
+        self.fish = fish
+        self.user_id = user_id
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.user_id:
+            return await interaction.response.send_message("❌ This menu isn’t for you.", ephemeral=True)
+        await interaction.response.send_modal(FishAmountModal(self.fish))
+
+class CalculateButton(discord.ui.Button):
+    def __init__(self, user_id):
+        super().__init__(label="CALCULATE TOTAL", style=discord.ButtonStyle.success)
+        self.user_id = user_id
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.user_id:
+            return await interaction.response.send_message("❌ This button isn’t for you.", ephemeral=True)
+
+        basket = user_baskets.get(interaction.user.id, {})
+        if not basket:
+            return await interaction.response.send_message("🛒 Your basket is empty.", ephemeral=True)
 
         total = sum(FISH_PRICES[fish] * amount for fish, amount in basket.items())
-        basket_str = "\n".join(
-            [f"- {fish}: {amount} × ${FISH_PRICES[fish]} = ${FISH_PRICES[fish]*amount}" 
-             for fish, amount in basket.items()]
-        )
+        basket_str = "\n".join([f"- {fish}: {amount} × ${FISH_PRICES[fish]} = ${FISH_PRICES[fish]*amount}" for fish, amount in basket.items()])
 
         await interaction.response.send_message(
             f"🛒 **Your Basket:**\n{basket_str}\n\n💰 **Total Earnings: ${total}**",
-            ephemeral=False
+            ephemeral=True
         )
 
+        user_baskets.pop(interaction.user.id, None)
 
-# === Slash command ===
-@bot.tree.command(name="fishcalc", description="Calculate your fish earnings")
+# === Slash command to open GUI ===
+@bot.tree.command(name="fishcalc", description="Open the fish earnings calculator")
 async def fishcalc(interaction: discord.Interaction):
-    await interaction.response.send_modal(FishModalAll())
-
+    user_baskets[interaction.user.id] = {}
+    await interaction.response.send_message(
+        "🎣 Select the fish you caught (click multiple times to add). When done, press **CALCULATE TOTAL**:",
+        view=FishButtons(interaction.user.id),
+        ephemeral=True
+    )
 
 # === Bot startup ===
 @bot.event
@@ -77,12 +112,9 @@ async def on_ready():
     except Exception as e:
         print(e)
 
-
-# === Run bot using environment variable token ===
+import os
 DISCORD_TOKEN = os.environ.get("DISCORD_TOKEN")
 if not DISCORD_TOKEN:
-    raise Exception(
-        "Please set your Discord bot token in the DISCORD_TOKEN environment variable."
-    )
+    raise Exception("Please set your Discord bot token in the DISCORD_TOKEN environment variable.")
 
 bot.run(DISCORD_TOKEN)
